@@ -4261,8 +4261,12 @@ bool RenderingDeviceDriverVulkan::_shader_stage_decode(const Ref<RenderingShader
 	return true;
 }
 
-std::shared_ptr<const respv::Shader> RenderingDeviceDriverVulkan::_parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage) {
+std::shared_ptr<const respv::Shader> RenderingDeviceDriverVulkan::_parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage, bool &r_is_unparsable) {
 	MutexLock lock(parsed_stages_mutex);
+	r_is_unparsable = p_shader_info->unparsable_stages & (1u << p_stage);
+	if (r_is_unparsable) {
+		return nullptr;
+	}
 	for (ParsedStage &kept : parsed_stages) {
 		if (kept.shader_info == p_shader_info && kept.stage == p_stage) {
 			kept.last_used = ++parsed_stage_uses;
@@ -4275,6 +4279,10 @@ std::shared_ptr<const respv::Shader> RenderingDeviceDriverVulkan::_parsed_stage_
 void RenderingDeviceDriverVulkan::_parsed_stage_keep(const ShaderInfo *p_shader_info, uint32_t p_stage, const std::shared_ptr<const respv::Shader> &p_parsed) {
 	std::shared_ptr<const respv::Shader> replaced; // Destroyed after the lock is released.
 	MutexLock lock(parsed_stages_mutex);
+	if (p_parsed->empty()) {
+		p_shader_info->unparsable_stages |= 1u << p_stage;
+		return;
+	}
 	ParsedStage *place = &parsed_stages[0];
 	for (ParsedStage &kept : parsed_stages) {
 		if (kept.shader_info == p_shader_info && kept.stage == p_stage) {
@@ -6210,8 +6218,9 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		PackedByteArray spirv;
 		const bool is_packed = shader_info->packed_stages.is_valid();
 		std::shared_ptr<const respv::Shader> parsed;
+		bool is_unparsable = false;
 		if (is_packed && p_specialization_constants.size()) {
-			parsed = _parsed_stage_find(shader_info, i);
+			parsed = _parsed_stage_find(shader_info, i, is_unparsable);
 		}
 		if (is_packed && !parsed && !_shader_stage_decode(shader_info->packed_stages, i, spirv)) {
 			destroy_modules();
@@ -6219,7 +6228,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		}
 
 		bool use_pipeline_spec_constants = p_specialization_constants.size() > 0;
-		if (is_packed && p_specialization_constants.size()) {
+		if (is_packed && !is_unparsable && p_specialization_constants.size()) {
 #if RECORD_PIPELINE_STATISTICS
 			uint64_t respv_start_time = OS::get_singleton()->get_ticks_usec();
 #endif
@@ -6237,9 +6246,7 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 #endif
 			if (!parsed) {
 				parsed = std::make_shared<const respv::Shader>(spirv.ptr(), spirv.size(), true);
-				if (!parsed->empty()) {
-					_parsed_stage_keep(shader_info, i, parsed);
-				}
+				_parsed_stage_keep(shader_info, i, parsed);
 			}
 			if (!parsed->empty() && respv::Optimizer::run(*parsed, respv_spec_constants.ptr(), respv_spec_constants.size(), respv_optimized_data, respv_options)) {
 #if RESPV_VERBOSE

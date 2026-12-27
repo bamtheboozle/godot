@@ -492,6 +492,7 @@ private:
 		// Set instead of the stages' modules for shaders whose code re-spirv optimizes for each pipeline: kept as compressed as it was
 		// loaded, and unpacked only while one of its pipelines is created.
 		Ref<RenderingShaderContainer> packed_stages;
+		mutable uint32_t unparsable_stages = 0; // One bit for each stage re-spirv can't read. Guarded by parsed_stages_mutex.
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
@@ -511,7 +512,7 @@ private:
 	uint64_t parsed_stage_uses = 0;
 	BinaryMutex parsed_stages_mutex;
 
-	std::shared_ptr<const respv::Shader> _parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	std::shared_ptr<const respv::Shader> _parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage, bool &r_is_unparsable);
 	void _parsed_stage_keep(const ShaderInfo *p_shader_info, uint32_t p_stage, const std::shared_ptr<const respv::Shader> &p_parsed);
 	void _parsed_stages_forget(const ShaderInfo *p_shader_info);
 
