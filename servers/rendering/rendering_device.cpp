@@ -8616,8 +8616,26 @@ Vector<uint8_t> RenderingDevice::_load_pipeline_cache() {
 }
 
 void RenderingDevice::update_pipeline_cache(bool p_closing) {
-	_THREAD_SAFE_METHOD_
+	// Asking the driver for the size of the cache for every pipeline is wasteful, and doing it with the device locked makes the
+	// drawing thread wait.
+	const uint64_t check_interval_msec = 1000;
 
+	if (p_closing) {
+		pipeline_cache_mutex.lock();
+	} else if (!pipeline_cache_mutex.try_lock()) {
+		return;
+	}
+
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+	if (p_closing || now_msec - pipeline_cache_check_msec >= check_interval_msec) {
+		pipeline_cache_check_msec = now_msec;
+		_check_pipeline_cache(p_closing);
+	}
+
+	pipeline_cache_mutex.unlock();
+}
+
+void RenderingDevice::_check_pipeline_cache(bool p_closing) {
 	{
 		bool still_saving = pipeline_cache_save_task != WorkerThreadPool::INVALID_TASK_ID && !WorkerThreadPool::get_singleton()->is_task_completed(pipeline_cache_save_task);
 		if (still_saving) {
@@ -8662,9 +8680,8 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
 	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
 
-	self->_thread_safe_.lock();
+	// Only one save runs at a time, and the driver synchronizes the access to the cache itself.
 	Vector<uint8_t> cache_blob = self->driver->pipeline_cache_serialize();
-	self->_thread_safe_.unlock();
 
 	if (cache_blob.is_empty()) {
 		return;
