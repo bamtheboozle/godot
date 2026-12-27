@@ -33,6 +33,7 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/paged_allocator.h"
 #include "core/templates/rb_map.h"
+#include "core/templates/safe_refcount.h"
 #include "drivers/vulkan/rendering_context_driver_vulkan.h"
 #include "drivers/vulkan/rendering_shader_container_vulkan.h"
 #include "servers/rendering/rendering_device_driver.h"
@@ -512,6 +513,17 @@ private:
 	uint64_t parsed_stage_uses = 0;
 	BinaryMutex parsed_stages_mutex;
 
+	// Only for the report.
+	struct ShaderCounts {
+		SafeNumeric<uint64_t> packed_stages;
+		SafeNumeric<uint64_t> packed_bytes;
+		SafeNumeric<uint64_t> stages_wanted;
+		SafeNumeric<uint64_t> stages_kept;
+		SafeNumeric<uint64_t> stages_unparsable;
+		SafeNumeric<uint64_t> longest_unpack_usec;
+	};
+	ShaderCounts shader_counts;
+
 	std::shared_ptr<const respv::Shader> _parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage, bool &r_is_unparsable);
 	void _parsed_stage_keep(const ShaderInfo *p_shader_info, uint32_t p_stage, const std::shared_ptr<const respv::Shader> &p_parsed);
 	void _parsed_stages_forget(const ShaderInfo *p_shader_info);
@@ -813,6 +825,7 @@ public:
 	virtual void set_object_name(ObjectType p_type, ID p_driver_id, const String &p_name) override final;
 	virtual uint64_t get_resource_native_handle(DriverResource p_type, ID p_driver_id) override final;
 	virtual uint64_t get_total_memory_used() override final;
+	virtual String get_shader_report() override final;
 	virtual uint64_t get_lazily_memory_used() override final;
 	virtual uint64_t limit_get(Limit p_limit) override final;
 	virtual uint64_t api_trait_get(ApiTrait p_trait) override final;

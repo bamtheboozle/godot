@@ -4556,6 +4556,12 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	// Bookkeep.
 	ShaderInfo *shader_info_ptr = VersatileResource::allocate<ShaderInfo>(resources_allocator);
 	*shader_info_ptr = shader_info;
+	if (keep_packed) {
+		for (const RenderingShaderContainer::Shader &shader : p_shader_container->shaders) {
+			shader_counts.packed_stages.increment();
+			shader_counts.packed_bytes.add(shader.code_compressed_bytes.size());
+		}
+	}
 	return ShaderID(shader_info_ptr);
 }
 
@@ -4586,6 +4592,10 @@ void RenderingDeviceDriverVulkan::shader_destroy_modules(ShaderID p_shader) {
 	si->vk_stages_create_info.clear();
 	if (si->packed_stages.is_valid()) {
 		_parsed_stages_forget(si);
+		for (const RenderingShaderContainer::Shader &shader : si->packed_stages->shaders) {
+			shader_counts.packed_stages.decrement();
+			shader_counts.packed_bytes.sub(shader.code_compressed_bytes.size());
+		}
 		si->packed_stages.unref();
 	}
 }
@@ -6221,7 +6231,14 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 		bool is_unparsable = false;
 		if (is_packed && p_specialization_constants.size()) {
 			parsed = _parsed_stage_find(shader_info, i, is_unparsable);
+			shader_counts.stages_wanted.increment();
+			if (is_unparsable) {
+				shader_counts.stages_unparsable.increment();
+			} else if (parsed) {
+				shader_counts.stages_kept.increment();
+			}
 		}
+		const uint64_t unpack_start_usec = OS::get_singleton()->get_ticks_usec();
 		if (is_packed && !parsed && !_shader_stage_decode(shader_info->packed_stages, i, spirv)) {
 			destroy_modules();
 			ERR_FAIL_V_MSG(PipelineID(), vformat("Couldn't read the code of shader %s to create its pipeline.", shader_info->name));
@@ -6283,6 +6300,10 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 				destroy_modules();
 				ERR_FAIL_V_MSG(PipelineID(), vformat("Couldn't create a module of shader %s.", shader_info->name));
 			}
+		}
+
+		if (is_packed) {
+			shader_counts.longest_unpack_usec.exchange_if_greater(OS::get_singleton()->get_ticks_usec() - unpack_start_usec);
 		}
 
 		if (use_pipeline_spec_constants) {
@@ -7340,6 +7361,12 @@ uint64_t RenderingDeviceDriverVulkan::get_resource_native_handle(DriverResource 
 			return 0;
 		}
 	}
+}
+
+String RenderingDeviceDriverVulkan::get_shader_report() {
+	return vformat("%d stages packed in %.1f MiB; for pipelines %d wanted, %d of them parsed before, %d never parsed; longest unpacking %.1f ms",
+			shader_counts.packed_stages.get(), shader_counts.packed_bytes.get() / 1048576.0, shader_counts.stages_wanted.get(), shader_counts.stages_kept.get(),
+			shader_counts.stages_unparsable.get(), shader_counts.longest_unpack_usec.get() / 1000.0);
 }
 
 uint64_t RenderingDeviceDriverVulkan::get_total_memory_used() {

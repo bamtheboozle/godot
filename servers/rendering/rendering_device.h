@@ -1238,6 +1238,26 @@ private:
 	BinaryMutex pipeline_cache_mutex; // Guards the size, the time and the task above.
 	uint64_t pipeline_cache_check_msec = 0;
 
+	// Printed once a minute when the project asks for it.
+	struct PipelineReport {
+		BinaryMutex mutex;
+		uint32_t created = 0;
+		uint32_t created_drawing = 0; // On the drawing thread.
+		uint64_t longest_drawing_usec = 0;
+		String longest_drawing_name;
+		uint32_t waits = 0; // The drawing thread waited for another one.
+		uint64_t waits_usec = 0;
+		uint64_t longest_wait_usec = 0;
+		String longest_wait_name;
+		uint64_t longest_cache_check_usec = 0;
+	};
+	PipelineReport pipeline_report;
+	bool pipeline_report_enabled = false;
+	uint64_t pipeline_report_msec = 0;
+
+	void _count_pipeline(const String &p_name, uint64_t p_start_usec);
+	void _print_pipeline_report();
+
 	Vector<uint8_t> _load_pipeline_cache();
 	static void _save_pipeline_cache(void *p_data);
 	void _check_pipeline_cache(bool p_closing);
@@ -1297,6 +1317,8 @@ public:
 	bool raytracing_pipeline_is_valid(RID p_pipeline);
 
 	void update_pipeline_cache(bool p_closing = false);
+	bool is_pipeline_report_enabled() const { return pipeline_report_enabled; }
+	void count_pipeline_wait(const String &p_name, uint64_t p_usec);
 
 private:
 	/****************/

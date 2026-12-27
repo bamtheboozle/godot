@@ -32,6 +32,7 @@
 
 #include "core/object/worker_thread_pool.h"
 #include "core/os/mutex.h"
+#include "core/os/os.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rb_map.h"
@@ -191,7 +192,15 @@ public:
 			compile_pipeline(p_key, p_key_hash, p_source, p_wait_for_compilation);
 
 			if (p_wait_for_compilation) {
-				wait_for_pipeline(p_key_hash);
+				RenderingDevice *rd = RenderingDevice::get_singleton();
+				if (rd->is_pipeline_report_enabled()) {
+					const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+					wait_for_pipeline(p_key_hash);
+					const String name = creation_object->path.is_empty() ? "shader " + String::num_uint64(creation_object->code.hash(), 16) : creation_object->path;
+					rd->count_pipeline_wait(vformat("%s, key %x", name, p_key_hash), OS::get_singleton()->get_ticks_usec() - start_usec);
+				} else {
+					wait_for_pipeline(p_key_hash);
+				}
 				_add_new_pipelines_to_map();
 
 				e = hash_map.find(p_key_hash);

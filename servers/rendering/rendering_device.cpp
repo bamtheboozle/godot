@@ -4938,6 +4938,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 		}
 	}
 
+	const uint64_t create_start_usec = OS::get_singleton()->get_ticks_usec();
 	RenderPipeline pipeline;
 	pipeline.driver_id = driver->render_pipeline_create(
 			shader->driver_id,
@@ -4959,6 +4960,7 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	}
 
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	_count_pipeline(shader->name, create_start_usec);
 
 	if (pipeline_cache_enabled) {
 		update_pipeline_cache();
@@ -5044,9 +5046,11 @@ RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<Pipeline
 		}
 	}
 
+	const uint64_t create_start_usec = OS::get_singleton()->get_ticks_usec();
 	ComputePipeline pipeline;
 	pipeline.driver_id = driver->compute_pipeline_create(shader->driver_id, p_specialization_constants);
 	ERR_FAIL_COND_V(!pipeline.driver_id, RID());
+	_count_pipeline(shader->name, create_start_usec);
 
 	if (pipeline_cache_enabled) {
 		update_pipeline_cache();
@@ -7940,6 +7944,9 @@ void RenderingDevice::swap_buffers(bool p_present) {
 	_begin_frame(true);
 
 	_update_transfer_worker_trim();
+	if (pipeline_report_enabled) {
+		_print_pipeline_report();
+	}
 }
 
 void RenderingDevice::submit() {
@@ -8638,6 +8645,8 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	compute_list = ComputeList();
 	raytracing_list = RaytracingList();
 
+	pipeline_report_enabled = is_main_instance && bool(GLOBAL_DEF_RST("rendering/rendering_device/pipeline_report", false));
+
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
 	if (is_main_instance && project_pipeline_cache_enable) {
 		// Only the instance that is not a local device and is also the singleton is allowed to manage a pipeline cache.
@@ -8689,7 +8698,11 @@ void RenderingDevice::update_pipeline_cache(bool p_closing) {
 	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
 	if (p_closing || now_msec - pipeline_cache_check_msec >= check_interval_msec) {
 		pipeline_cache_check_msec = now_msec;
+		const uint64_t check_start_usec = OS::get_singleton()->get_ticks_usec();
 		_check_pipeline_cache(p_closing);
+
+		MutexLock report_lock(pipeline_report.mutex);
+		pipeline_report.longest_cache_check_usec = MAX(pipeline_report.longest_cache_check_usec, OS::get_singleton()->get_ticks_usec() - check_start_usec);
 	}
 
 	pipeline_cache_mutex.unlock();
@@ -8735,6 +8748,76 @@ void RenderingDevice::_check_pipeline_cache(bool p_closing) {
 	} else {
 		pipeline_cache_save_task = WorkerThreadPool::get_singleton()->add_native_task(&_save_pipeline_cache, this, false, "PipelineCacheSave");
 	}
+}
+
+void RenderingDevice::_count_pipeline(const String &p_name, uint64_t p_start_usec) {
+	if (!pipeline_report_enabled) {
+		return;
+	}
+
+	const uint64_t usec = OS::get_singleton()->get_ticks_usec() - p_start_usec;
+	MutexLock lock(pipeline_report.mutex);
+	pipeline_report.created++;
+	if (Thread::get_caller_id() == render_thread_id) {
+		pipeline_report.created_drawing++;
+		if (usec > pipeline_report.longest_drawing_usec) {
+			pipeline_report.longest_drawing_usec = usec;
+			pipeline_report.longest_drawing_name = p_name;
+		}
+	}
+}
+
+void RenderingDevice::count_pipeline_wait(const String &p_name, uint64_t p_usec) {
+	if (Thread::get_caller_id() != render_thread_id) {
+		return;
+	}
+
+	{
+		MutexLock lock(pipeline_report.mutex);
+		pipeline_report.waits++;
+		pipeline_report.waits_usec += p_usec;
+		if (p_usec > pipeline_report.longest_wait_usec) {
+			pipeline_report.longest_wait_usec = p_usec;
+			pipeline_report.longest_wait_name = p_name;
+		}
+	}
+
+	if (p_usec >= 10000) {
+		print_line(vformat("ENGINE drawing waited %.1f ms at %.1f s for the pipeline of %s", p_usec / 1000.0, OS::get_singleton()->get_ticks_msec() / 1000.0, p_name));
+	}
+}
+
+void RenderingDevice::_print_pipeline_report() {
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+	if (now_msec - pipeline_report_msec < 60000) {
+		return;
+	}
+	pipeline_report_msec = now_msec;
+
+	uint64_t staging_bytes = 0;
+	{
+		MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
+		for (uint32_t worker_index : transfer_worker_pool_available_list) {
+			TransferWorker *worker = transfer_worker_pool[worker_index];
+			MutexLock lock(worker->thread_mutex);
+			staging_bytes += worker->staging_buffer_size_allocated;
+		}
+	}
+
+	String line;
+	{
+		MutexLock lock(pipeline_report.mutex);
+		line = vformat("ENGINE pipelines %d made, %d of them on the drawing thread, longest %.1f ms (%s); ", pipeline_report.created, pipeline_report.created_drawing, pipeline_report.longest_drawing_usec / 1000.0, pipeline_report.longest_drawing_name);
+		line += vformat("drawing waited %d times, %.1f ms in all, longest %.1f ms (%s); ", pipeline_report.waits, pipeline_report.waits_usec / 1000.0, pipeline_report.longest_wait_usec / 1000.0, pipeline_report.longest_wait_name);
+		line += vformat("longest cache check %.1f ms", pipeline_report.longest_cache_check_usec / 1000.0);
+
+		pipeline_report.longest_drawing_usec = 0;
+		pipeline_report.longest_drawing_name = String();
+		pipeline_report.longest_wait_usec = 0;
+		pipeline_report.longest_wait_name = String();
+	}
+	print_line(line);
+	print_line(vformat("ENGINE shaders %s; upload buffers %.1f MiB", driver->get_shader_report(), staging_bytes / 1048576.0));
 }
 
 void RenderingDevice::_save_pipeline_cache(void *p_data) {
