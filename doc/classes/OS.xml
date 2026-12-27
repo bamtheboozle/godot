@@ -790,6 +790,13 @@
 				[b]Note:[/b] On exported Windows builds, run the console wrapper executable to access the terminal. If standard input is console, calling this method without console wrapped will freeze permanently. If standard input is pipe or file, it can be used without console wrapper. If you need a single executable with full console support, use a custom build compiled with the [code]windows_subsystem=console[/code] flag.
 			</description>
 		</method>
+		<method name="release_unused_memory">
+			<return type="int" />
+			<description>
+				Gives freed memory that is still held by the native heaps of the process back to the operating system, and returns by how many bytes the private memory shrank. Other threads that allocate memory wait meanwhile, so call this only when a long frame doesn't matter, for example behind a loading screen.
+				[b]Note:[/b] This method is only implemented on Windows. On other platforms it does nothing and returns [code]0[/code].
+			</description>
+		</method>
 		<method name="remove_logger">
 			<return type="void" />
 			<param index="0" name="logger" type="Logger" />

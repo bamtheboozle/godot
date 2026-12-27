@@ -1246,6 +1246,26 @@ PackedByteArray OS_Windows::string_to_multibyte(const String &p_encoding, const 
 	return ret;
 }
 
+int64_t OS_Windows::release_unused_memory() {
+	PROCESS_MEMORY_COUNTERS_EX counters = {};
+	counters.cb = sizeof(counters);
+	if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters, sizeof(counters))) {
+		return 0;
+	}
+	const int64_t private_before = counters.PrivateUsage;
+
+	// Without a heap it is done for all of them, the graphics driver's included.
+	HEAP_OPTIMIZE_RESOURCES_INFORMATION optimize = {};
+	optimize.Version = HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION;
+	HeapSetInformation(nullptr, HeapOptimizeResources, &optimize, sizeof(optimize));
+	HeapCompact(GetProcessHeap(), 0);
+
+	if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters, sizeof(counters))) {
+		return 0;
+	}
+	return private_before - (int64_t)counters.PrivateUsage;
+}
+
 Dictionary OS_Windows::get_memory_info() const {
 	Dictionary meminfo;
 

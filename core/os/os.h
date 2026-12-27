@@ -304,6 +304,7 @@ public:
 	virtual uint64_t get_static_memory_usage() const;
 	virtual uint64_t get_static_memory_peak_usage() const;
 	virtual Dictionary get_memory_info() const;
+	virtual int64_t release_unused_memory() { return 0; }
 
 	bool is_separate_thread_rendering_enabled() const { return _separate_thread_render; }
 
