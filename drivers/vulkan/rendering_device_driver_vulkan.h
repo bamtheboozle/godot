@@ -47,6 +47,8 @@
 
 #include <drivers/vulkan/godot_vulkan.h>
 
+#include <memory>
+
 class FileAccess;
 
 // Design principles:
@@ -487,11 +489,31 @@ private:
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
-		TightLocalVector<respv::Shader> respv_stage_shaders;
+		// Set instead of the stages' modules for shaders whose code re-spirv optimizes for each pipeline: kept as compressed as it was
+		// loaded, and unpacked only while one of its pipelines is created.
+		Ref<RenderingShaderContainer> packed_stages;
 		TightLocalVector<Vector<uint8_t>> spirv_stage_bytes;
 		TightLocalVector<uint64_t> original_stage_size;
 		VkPipelineLayout vk_pipeline_layout = VK_NULL_HANDLE;
 	};
+
+	static bool _shader_stage_decode(const Ref<RenderingShaderContainer> &p_shader_container, uint32_t p_stage, PackedByteArray &r_spirv);
+
+	// The parsed stages used last. Pipelines of the same shader are usually created one after the other.
+	struct ParsedStage {
+		const ShaderInfo *shader_info = nullptr;
+		uint32_t stage = 0;
+		uint64_t last_used = 0;
+		std::shared_ptr<const respv::Shader> parsed;
+	};
+	static constexpr uint32_t PARSED_STAGES_KEPT = 16;
+	ParsedStage parsed_stages[PARSED_STAGES_KEPT];
+	uint64_t parsed_stage_uses = 0;
+	BinaryMutex parsed_stages_mutex;
+
+	std::shared_ptr<const respv::Shader> _parsed_stage_find(const ShaderInfo *p_shader_info, uint32_t p_stage);
+	void _parsed_stage_keep(const ShaderInfo *p_shader_info, uint32_t p_stage, const std::shared_ptr<const respv::Shader> &p_parsed);
+	void _parsed_stages_forget(const ShaderInfo *p_shader_info);
 
 public:
 	virtual ShaderID shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) override final;

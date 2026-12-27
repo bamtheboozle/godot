@@ -691,6 +691,20 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(RenderForwardClustered::RENDER_PASS_UNIFORM_SET, 2));
 		shader.initialize(shader_versions, p_defines, Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
 
+		// For projects without lightmaps, VoxelGI, SDFGI and subsurface scattering.
+		if (GLOBAL_DEF_RST("rendering/shader_compiler/skip_unused_scene_variants", false)) {
+			for (int ubershader = 0; ubershader < 2; ubershader++) {
+				const int base = ubershader * ShaderVersion::SHADER_VERSION_COLOR_PASS;
+				shader.set_variant_enabled(base + ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI, false);
+				shader.set_variant_enabled(base + ShaderVersion::SHADER_VERSION_DEPTH_PASS_WITH_SDF, false);
+			}
+			for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
+				if (i & (SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR | SHADER_COLOR_PASS_FLAG_LIGHTMAP)) {
+					shader.set_variant_enabled(ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + i, false);
+				}
+			}
+		}
+
 		if (RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			shader.enable_group(SHADER_GROUP_MULTIVIEW);
 		}

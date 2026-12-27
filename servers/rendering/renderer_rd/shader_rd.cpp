@@ -681,6 +681,7 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 			}
 
 			p_version->variants.write[variant_id] = shader;
+			p_version->variant_data.write[variant_id].clear(); // Only needed to create the shader.
 		}
 	}
 
@@ -777,6 +778,11 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 		_save_to_cache(p_version, p_group);
 	}
 #endif
+
+	// Only needed to write the cache.
+	for (int variant_id : group_to_variant_map[p_group]) {
+		p_version->variant_data.write[variant_id].clear();
+	}
 
 	p_version->valid = true;
 }
