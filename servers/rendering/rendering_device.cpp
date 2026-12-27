@@ -7217,6 +7217,7 @@ RenderingDevice::TransferWorker *RenderingDevice::_acquire_transfer_worker(uint3
 
 	uint32_t alignment_offset = _get_alignment_offset(transfer_worker->staging_buffer_size_in_use, p_required_align);
 	transfer_worker->max_transfer_size = MAX(transfer_worker->max_transfer_size, p_transfer_size);
+	transfer_worker->last_used_msec = OS::get_singleton()->get_ticks_msec();
 
 	uint32_t required_size = transfer_worker->staging_buffer_size_in_use + p_transfer_size + alignment_offset;
 	if (required_size > transfer_worker->staging_buffer_size_allocated) {
@@ -7408,12 +7409,69 @@ void RenderingDevice::_free_transfer_workers() {
 	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 		TransferWorker *worker = transfer_worker_pool[i];
 		driver->fence_free(worker->command_fence);
-		driver->buffer_free(worker->staging_buffer);
+		if (worker->staging_buffer) {
+			driver->buffer_free(worker->staging_buffer);
+		}
 		driver->command_pool_free(worker->command_pool);
 		memdelete(worker);
 	}
 
 	transfer_worker_pool_size = 0;
+}
+
+// Staging buffers grow to the largest upload of their worker. Loading leaves many large ones behind, so give those back that
+// haven't been used for a while. Runs in the background.
+void RenderingDevice::_trim_transfer_workers(void *p_data) {
+	RenderingDevice *self = static_cast<RenderingDevice *>(p_data);
+
+	const uint64_t idle_msec = 10000;
+	const uint32_t size_kept = 1024 * 1024;
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+
+	LocalVector<RDD::BufferID> unused_buffers;
+	{
+		MutexLock transfer_worker_lock(self->transfer_worker_pool_mutex);
+		for (uint32_t worker_index : self->transfer_worker_pool_available_list) {
+			TransferWorker *worker = self->transfer_worker_pool[worker_index];
+			MutexLock lock(worker->thread_mutex);
+			// The time can be newer than ours, the worker may have been used since.
+			if (worker->recording || worker->staging_buffer_size_allocated <= size_kept || worker->last_used_msec + idle_msec > now_msec) {
+				continue;
+			}
+
+			if (worker->submitted) {
+				// Submitted long ago, this doesn't take any time.
+				self->_wait_for_transfer_worker(worker);
+			}
+
+			unused_buffers.push_back(worker->staging_buffer);
+			worker->staging_buffer = RDD::BufferID();
+			worker->staging_buffer_size_allocated = 0;
+			worker->max_transfer_size = 0;
+		}
+	}
+
+	for (RDD::BufferID buffer : unused_buffers) {
+		self->driver->buffer_free(buffer);
+	}
+}
+
+void RenderingDevice::_update_transfer_worker_trim(bool p_closing) {
+	const uint64_t trim_interval_msec = 5000;
+
+	if (transfer_worker_trim_task != WorkerThreadPool::INVALID_TASK_ID) {
+		if (!p_closing && !WorkerThreadPool::get_singleton()->is_task_completed(transfer_worker_trim_task)) {
+			return;
+		}
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(transfer_worker_trim_task);
+		transfer_worker_trim_task = WorkerThreadPool::INVALID_TASK_ID;
+	}
+
+	const uint64_t now_msec = OS::get_singleton()->get_ticks_msec();
+	if (!p_closing && now_msec - transfer_worker_trim_msec >= trim_interval_msec) {
+		transfer_worker_trim_msec = now_msec;
+		transfer_worker_trim_task = WorkerThreadPool::get_singleton()->add_native_task(&_trim_transfer_workers, this, false, "TransferWorkerTrim");
+	}
 }
 
 /***********************/
@@ -7880,6 +7938,8 @@ void RenderingDevice::swap_buffers(bool p_present) {
 
 	GodotProfileZoneGrouped(_profile_zone, "_begin_frame");
 	_begin_frame(true);
+
+	_update_transfer_worker_trim();
 }
 
 void RenderingDevice::submit() {
@@ -8885,6 +8945,7 @@ void RenderingDevice::finalize() {
 	}
 
 	// Wait for transfer workers to finish.
+	_update_transfer_worker_trim(true);
 	_submit_transfer_workers();
 	_wait_for_transfer_workers();
 
